@@ -68,3 +68,6 @@ start-opener.cmd
 service-account.json
 **/service-account.json
 **/*-firebase-adminsdk-*.json
+
+# Local Claude Code data, including worktree copies of the project.
+.claude/
