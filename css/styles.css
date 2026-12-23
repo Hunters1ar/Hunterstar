@@ -5093,4 +5093,48 @@ a:hover { color: var(--color-accent-secondary); }
   }
 }
 
+/* ============================================================================
+ * PHONES AND TABLETS: LIGHTER PAINT, TOUCH FIXES
+ * ============================================================================ */
 
+@media (max-width: 820px), (pointer: coarse) {
+  /* Full-screen noise and live blur are re-composited on every scrolled frame. */
+  .grain-overlay { display: none; }
+
+  .site-nav {
+    background: rgba(5, 5, 5, 0.96);
+    backdrop-filter: none;
+  }
+
+  [data-theme="light"] .site-nav { background: rgba(252, 253, 249, 0.97); }
+
+  /* iOS zooms the whole page when a focused field is smaller than 16px. */
+  .terminal-input,
+  .form-input,
+  .form-textarea { font-size: 16px; }
+
+  .terminal-run { min-height: 44px; }
+}
+
+@media (max-width: 820px) {
+  /* A mouse-wheel hint means nothing on touch and overlaps the 3D model. */
+  .portfolio-hero .scroll-indicator { display: none; }
+
+  /* The tagline types itself onto two lines; hold that space from the start. */
+  .portfolio-hero .terminal-tagline { min-height: calc(3.2em + 2 * var(--space-sm)); }
+  .portfolio-hero .content-overlay { padding-bottom: 13.5rem; }
+
+  /* Pre-rendered from js/three-scene.js. Sizing by height matches the camera's
+     vertical field of view, so it lines up at any phone width. */
+  .portfolio-hero .canvas-container {
+    background: url("../assets/hero-mobile-dark.webp") center / auto 100% no-repeat;
+    will-change: auto;
+    cursor: default;
+  }
+
+  [data-theme="light"] .portfolio-hero .canvas-container {
+    background-image: url("../assets/hero-mobile-light.webp");
+  }
+
+  .portfolio-hero .canvas-container canvas { display: none; }
+}

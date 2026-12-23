@@ -502,3 +502,11 @@
     background: var(--color-accent-primary, #cc1111);
     color: #fff;
 }
+
+@media (max-width: 848px) {
+    .ending-section { padding-left: 1.5rem; padding-right: 1.5rem; }
+}
+@media (max-width: 820px), (pointer: coarse) {
+    /* Animating 80px blurs costs a full-screen repaint; the gradients are already soft. */
+    .orb { animation: none; filter: none; will-change: auto; }
+}

@@ -17,6 +17,8 @@
         jumpSpeed: 1000
     };
     const ONE_SHOT_STATES = new Set(['jump', 'land', 'dizzy']);
+    // Phones run the companion at about 30 fps to leave room for scrolling.
+    const FRAME_MS = matchMedia('(pointer: coarse)').matches ? 30 : 0;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     const connection = navigator.connection;
     const constrained = Boolean(connection && (connection.saveData || /(^|-)2g$/.test(connection.effectiveType)));
@@ -301,6 +303,15 @@
                 else { x = walkTarget; walkTarget = null; }
             }
         }
+        // Phone buttons often span the screen, leaving nowhere clear to stand. Fade
+        // the pet and let taps through whenever it is in front of one.
+        function yieldToControls() {
+            const foot = anchor(), body = restingBody(), feetX = x + foot.x, feetY = y + foot.y;
+            const blocking = !pointer && scenery.zones.some(zone => zone.element?.matches?.('a,button,input,textarea,select,[role="button"]')
+                && feetX + body.left < zone.right && feetX + body.right > zone.left
+                && feetY + body.top < zone.bottom && feetY + body.bottom > zone.top);
+            root.dataset.yield = String(blocking);
+        }
         function restInClearArea(now) {
             // Keep the entire pet visible even when no perfect gap exists. Prefer
             // blank space over text and controls; media is the last-resort backdrop.
@@ -491,7 +502,7 @@
                 // Only a destination the pet chose becomes solid. Manual movement
                 // ignores incidental DOM rectangles while keeping viewport physics.
                 const selected = landingTarget && now >= interactionUntil
-                    ? scenery.surfaces.find(s => s.element === landingTarget.element) : null;
+                    && scenery.surfaces.some(s => s.element === landingTarget.element) ? landingTarget : null;
                 const surface = vy >= 0 ? [...(selected ? [selected] : []), floorSurface()]
                     .filter(s => previousFeet <= s.top + .5 && feetY >= s.top
                         && feetX >= s.left + 6 && feetX <= s.right - 6
@@ -553,6 +564,7 @@
         function run(now) {
             raf = 0;
             if (!enabled || root.hidden || document.hidden) return;
+            if (lastTime && now - lastTime < FRAME_MS) { raf = requestAnimationFrame(run); return; }
             if (externalPointers.size) interactionUntil = Math.max(interactionUntil, now + 1400);
             const dt = clamp((now - (lastTime || now)) / 1000, 0, .1);
             lastTime = now;
@@ -563,6 +575,7 @@
                 && now >= nextAction && interest?.until > now) explore(now);
             protectContent(now);
             const edges = bounds();
+            if (airborne && landingTarget) landingTarget = world?.readSurface?.(landingTarget.element) || landingTarget;
             if (!pointer && panel.hidden) {
                 // Fixed steps give the same throw at 30, 60, and 144 Hz.
                 accumulator += dt;
@@ -598,6 +611,7 @@
                 }
                 respondToCursor(now);
             } else accumulator = 0;
+            if (FRAME_MS && now >= interactionUntil) yieldToControls();
             place(); draw(now);
             raf = requestAnimationFrame(run);
         }
@@ -875,6 +889,7 @@
             // Input owns the scene. Release old support before reading new bounds;
             // discover fresh destinations after the scrolling cooldown.
             releaseWorld(performance.now());
+            if (FRAME_MS && !pointer) root.dataset.yield = 'true';
             place();
         }, { passive: true, capture: true });
         document.addEventListener('visibilitychange', () => {

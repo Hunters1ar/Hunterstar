@@ -839,8 +839,26 @@
             const currentSource = gameFrame.getAttribute('src') || '';
 
             if (embedSource && currentSource !== embedSource) {
+                if (gameStatus) gameStatus.textContent = 'Loading ScriptRunner 3D...';
                 gameFrame.setAttribute('src', embedSource);
             }
+        }
+
+        // Phones wait for Play: the game is a second heavy WebGL page, and it would
+        // also swallow swipes meant to scroll past it.
+        const tapToPlay = window.matchMedia && window.matchMedia('(max-width: 820px), (pointer: coarse)').matches;
+        const gameStatus = document.getElementById('gameFrameStatus');
+        if (tapToPlay) {
+            if (gameStatus) gameStatus.textContent = 'Tap Play to load ScriptRunner 3D';
+        } else if ('IntersectionObserver' in window) {
+            const gameObserver = new IntersectionObserver((entries) => {
+                if (!entries.some((entry) => entry.isIntersecting)) return;
+                gameObserver.disconnect();
+                ensureGameLoaded();
+            }, { rootMargin: '400px 0px' });
+            gameObserver.observe(gameShell);
+        } else {
+            ensureGameLoaded();
         }
 
         function focusGameFrame() {
@@ -849,7 +867,7 @@
         }
 
         gameFrame.addEventListener('load', () => {
-            gameShell.classList.add('is-loaded');
+            if (gameFrame.getAttribute('src')) gameShell.classList.add('is-loaded');
         });
 
         gamePlayButtons.forEach((button) => {

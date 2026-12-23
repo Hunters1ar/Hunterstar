@@ -105,3 +105,12 @@
     .pet-speech-footer { flex-wrap: wrap; gap: 6px; }
     .pet-speech-name { flex-basis: 100%; }
 }
+
+@media (max-width: 600px) {
+    .pet-talk-form textarea { font-size: 16px; }
+    .pet-speech .pet-chat-close { width: 36px; height: 36px; top: 4px; right: 4px; }
+    .pet-speech[data-mode="comment"] { width: min(230px, calc(100vw - 130px)); padding: 10px 38px 10px 14px; font-size: 13px; line-height: 1.45; }
+    .pet-speech[data-mode="comment"] .pet-speech-footer { display: none; }
+    .pet-speech[data-mode="comment"] .pet-speech-text { padding-right: 0; }
+    .pet-speech[data-placement="beside"]::after { display: none; }
+}

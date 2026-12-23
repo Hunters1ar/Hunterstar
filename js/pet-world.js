@@ -5,6 +5,8 @@
     const PROTECTED = 'h1,h2,h3,h4,p,li,span,label,a,button,input,textarea,select,strong,em,code,kbd,pre,div,[data-pet-protect],img,svg,canvas,video,iframe,.card-tab,.card-icon,.proficiency-label';
     const SOLID_CONTENT = 'a,button,input,textarea,select,[role="button"],[data-pet-protect],img,svg,canvas,video,iframe';
     const EXCLUDED = '.web-pet,.pet-speech,.pet-talk-dialog,.pet-panel,.pet-restore,[data-pet-ignore],script,style,template,noscript';
+    // Page-wide scans are expensive: cap them even while the page keeps mutating.
+    const RESCAN_DIRTY_MS = 300, RESCAN_IDLE_MS = 1500, REMEASURE_MS = 250;
     const overlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
     function safeIntervals(surface, body, zones, limits, margin = 6) {
@@ -59,7 +61,7 @@
     }
 
     function create(root) {
-        let dirty = true, lastScan = -Infinity, candidates = [], surfaces = [], zones = [], interests = [];
+        let dirty = true, lastScan = -Infinity, lastMeasure = -Infinity, candidates = [], surfaces = [], zones = [], interests = [];
         const descriptors = new WeakMap();
         let visibility = new WeakMap();
         const invalidate = () => { dirty = true; };
@@ -68,7 +70,8 @@
         const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(invalidate) : null;
         const observed = new WeakSet();
         const mutationObserver = typeof MutationObserver === 'function' ? new MutationObserver(records => {
-            if (records.some(record => !root.contains(record.target)
+            // The hero name animates its letters in place; its layout never changes.
+            if (records.some(record => !root.contains(record.target) && !record.target.closest?.('.morph-stage')
                 && !record.target.closest?.(EXCLUDED))) invalidate();
         }) : null;
         mutationObserver?.observe(document.body, { childList: true, subtree: true, characterData: true,
@@ -177,10 +180,10 @@
         function protect() {
             zones = [];
             const whole = [];
-            for (const element of document.querySelectorAll(PROTECTED)) {
-                if (!visible(element)) continue;
+            // Cheap geometry first: style lookups only run for what is on screen.
+            for (const element of document.querySelectorAll(SOLID_CONTENT)) {
                 const rect = element.getBoundingClientRect();
-                if (!onScreen(rect) || !matches(element, SOLID_CONTENT)) continue;
+                if (!onScreen(rect) || !visible(element)) continue;
                 // The scene canvas is background scenery, not a form or picture
                 // whose entire rectangle must remain unobstructed.
                 if (matches(element, 'canvas') && element.closest?.('.canvas-container')) continue;
@@ -191,9 +194,17 @@
             }
             const nodes = typeof document.createTreeWalker === 'function' ? textNodes(document.body)
                 : Array.from(new Set(Array.from(document.querySelectorAll(PROTECTED)).flatMap(textNodes)));
+            const nearby = new Map();
+            const isNearby = element => {
+                if (!nearby.has(element)) {
+                    const rect = element.getBoundingClientRect();
+                    nearby.set(element, rect.bottom > -100 && rect.top < innerHeight + 100);
+                }
+                return nearby.get(element);
+            };
             for (const node of nodes) {
                 const element = node.parentElement;
-                if (!node.textContent?.trim() || !visible(element) || whole.some(parent => parent.contains?.(element))) continue;
+                if (!node.textContent?.trim() || !isNearby(element) || !visible(element) || whole.some(parent => parent.contains?.(element))) continue;
                 const range = document.createRange(); range.selectNodeContents(node);
                 for (const rect of Array.from(range.getClientRects()).filter(onScreen)) {
                     const clipped = clippedRect(rect, element);
@@ -202,14 +213,18 @@
             }
         }
         function scan(now, force = false) {
+            const age = now - lastScan;
+            const rescan = force || age >= (dirty ? RESCAN_DIRTY_MS : RESCAN_IDLE_MS);
+            if (!rescan && now - lastMeasure < REMEASURE_MS) return { surfaces, zones, interests };
+            lastMeasure = now;
             visibility = new WeakMap();
-            if (force || dirty || now - lastScan >= 300) {
+            if (rescan) {
                 dirty = false; lastScan = now;
                 discover(); protect();
             }
-            // Rectangles refresh every frame: hover transforms and animated layouts
-            // must not leave yesterday's collision surface beneath the pet's feet.
-            interests = candidates.map(measure).filter(target => target && target.right > 0 && target.left < innerWidth
+            // Rectangles refresh several times a second. The surface under the pet's
+            // feet, or the one it is landing on, is read every frame by the pet itself.
+            interests = candidates.filter(({ element }) => onScreen(element.getBoundingClientRect())).map(measure).filter(target => target && target.right > 0 && target.left < innerWidth
                 && target.bottom > 0 && target.top < innerHeight);
             surfaces = interests.filter(target => target.right - target.left >= 32 && target.top >= 8 && target.top <= innerHeight - 8)
                 .filter((target, index, all) => !all.slice(0, index).some(other => Math.abs(other.top - target.top) < 1

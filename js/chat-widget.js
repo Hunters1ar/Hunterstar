@@ -99,6 +99,7 @@
         let replyIndex = -1;
         let restoreReplyOnClose = false;
         let replyTimer = null;
+        let commentScrollY = 0;
 
         function clearReplyTimer() {
             clearTimeout(replyTimer);
@@ -122,6 +123,15 @@
             if (bubble.hidden || !pet || pet.hidden) return;
             const rect = pet.getBoundingClientRect();
             const width = bubble.offsetWidth, height = bubble.offsetHeight;
+            if (bubble.dataset.mode === 'comment' && innerWidth <= 600) {
+                // Phones: unprompted remarks sit beside the pet, clear of the page's buttons.
+                const onLeft = rect.left + rect.width / 2 < innerWidth / 2;
+                const side = onLeft ? rect.right - 18 : rect.left + 18 - width;
+                bubble.style.left = `${Math.max(12, Math.min(innerWidth - width - 12, side))}px`;
+                bubble.style.top = `${Math.max(12, Math.min(innerHeight - height - 16, rect.top + (rect.height - height) / 2))}px`;
+                bubble.dataset.placement = 'beside';
+                return;
+            }
             const center = rect.left + rect.width / 2;
             const left = Math.max(12, Math.min(innerWidth - width - 12, center - width * .3));
             const above = rect.top - height + 28;
@@ -133,6 +143,15 @@
             bubble.style.top = `${top}px`;
             bubble.style.setProperty('--pet-tail-left', `${Math.max(22, Math.min(width - 22, center - left))}px`);
             bubble.dataset.placement = placement;
+        }
+
+        function coversControl() {
+            const box = bubble.getBoundingClientRect();
+            return Array.from(document.querySelectorAll('a[href],button,input,textarea')).some(control => {
+                if (bubble.contains(control) || pet.contains(control)) return false;
+                const rect = control.getBoundingClientRect();
+                return rect.width > 1 && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+            });
         }
 
         function showReply() {
@@ -233,7 +252,10 @@
             ask.disabled = false;
             bubble.hidden = false;
             layoutBubble();
-            const duration = Number.isFinite(detail.duration) ? Math.max(1500, Math.min(10000, detail.duration)) : 6500;
+            if (innerWidth <= 600 && coversControl()) { bubble.hidden = true; return; }
+            const longest = innerWidth <= 600 ? 4500 : 10000;
+            const duration = Number.isFinite(detail.duration) ? Math.max(1500, Math.min(longest, detail.duration)) : Math.min(longest, 6500);
+            commentScrollY = window.scrollY;
             replyTimer = setTimeout(() => dismiss(false), duration);
             detail.accepted = true;
         });
@@ -248,6 +270,10 @@
             if (document.hidden && !bubble.hidden && bubble.dataset.mode === 'comment') dismiss(false);
         });
         window.addEventListener('resize', layoutBubble);
+        window.addEventListener('scroll', () => {
+            if (innerWidth <= 600 && !bubble.hidden && bubble.dataset.mode === 'comment'
+                && Math.abs(window.scrollY - commentScrollY) > 60) dismiss(false);
+        }, { passive: true });
 
         form.addEventListener('submit', async event => {
             event.preventDefault();

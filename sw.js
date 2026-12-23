@@ -2,8 +2,8 @@
  * ============================================================================
  * HUNTERSTAR SERVICE WORKER
  * ============================================================================
- * Speeds up the portfolio by precaching the app shell, proactively downloading
- * the heavy 3D models, and serving static assets from cache.
+ * Speeds up the portfolio by precaching the app shell and serving static assets
+ * from cache. Heavy files are cached when a page asks for them, never prefetched.
  *
  * Strategies:
  *   - Navigations / HTML .......... network-first  (fresh content, offline fallback)
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.0.9';
+const CACHE_VERSION = 'v1.1.0';
 const CORE_CACHE = `hs-core-${CACHE_VERSION}`;
 const ASSET_CACHE = `hs-assets-${CACHE_VERSION}`;
 
@@ -34,30 +34,15 @@ const MAX_CACHEABLE_BYTES = 20 * 1024 * 1024;
 const CORE_ASSETS = [
     '/',
     '/index.html',
-    '/css/styles.css',
-    '/css/chat-widget.css',
-    '/js/main.js?v=portfolio-api-1',
-    '/js/chat-widget.js',
-    '/js/three-scene.js',
-    '/js/server-room-scene.js',
-    '/js/emblem-scene.js',
+    '/css/styles.css?v=3',
+    '/css/chat-widget.css?v=5',
+    '/css/web-pet.css?v=6',
+    '/js/main.js?v=portfolio-api-2',
+    '/js/name-morph.js?v=2',
+    '/js/three-scene.js?v=5',
     '/js/portfolio-api.js',
-    '/assets/logo.png',
-    '/site.webmanifest',
-    '/favicon.svg'
-];
-
-// Self-contained model binaries + standalone model textures to pre-download.
-const MODEL_BINARIES = [
-    '/assets/Hunter3d/base.glb',
-    '/assets/server/textures/open-texture.png'
-];
-
-// glTF models whose external buffers (.bin) and images (textures) are
-// discovered and pre-downloaded at runtime, so we never hardcode 50+ paths.
-const MODEL_GLTFS = [
-    '/assets/gaming_desktop_pc%20for%20model/scene.gltf',
-    '/assets/server/scene.fast.gltf'
+    '/assets/logo-160.webp',
+    '/site.webmanifest'
 ];
 
 // Cross-origin hosts that are safe to cache (libraries, fonts, image CDNs).
@@ -83,8 +68,7 @@ self.addEventListener('install', (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// Activate: drop old caches, claim clients, then download the models in the
-// background so the next paint/visit is instant.
+// Activate: drop old caches and claim clients.
 // ---------------------------------------------------------------------------
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
@@ -95,15 +79,7 @@ self.addEventListener('activate', (event) => {
                 .map((name) => caches.delete(name))
         );
         await self.clients.claim();
-        await prefetchModels();
     })());
-});
-
-// Allow the page to trigger a model prefetch on demand (e.g. after first paint).
-self.addEventListener('message', (event) => {
-    if (event.data === 'prefetch-models') {
-        event.waitUntil(prefetchModels());
-    }
 });
 
 // ---------------------------------------------------------------------------
@@ -214,55 +190,4 @@ async function putIfCacheable(cache, request, response) {
     if (length && length > MAX_CACHEABLE_BYTES) return;
 
     await cache.put(request, response.clone());
-}
-
-async function bestEffortCache(cache, urls) {
-    await Promise.allSettled(urls.map(async (rawUrl) => {
-        try {
-            const url = typeof rawUrl === 'string' ? rawUrl : rawUrl.href;
-            if (await cache.match(url)) return; // already cached
-            const response = await fetch(url, { credentials: 'same-origin' });
-            await putIfCacheable(cache, new Request(url), response);
-        } catch (error) {
-            /* best effort — ignore individual failures */
-        }
-    }));
-}
-
-// Download a glTF plus its referenced buffers (.bin) and images (textures).
-async function prefetchGltfWithDeps(cache, gltfUrl) {
-    try {
-        if (!(await cache.match(gltfUrl))) {
-            const head = await fetch(gltfUrl);
-            await putIfCacheable(cache, new Request(gltfUrl), head.clone());
-        }
-
-        const response = await fetch(gltfUrl);
-        if (!response.ok) return;
-
-        const gltf = await response.json();
-        const base = new URL(gltfUrl, self.location.origin);
-        const deps = [];
-
-        (gltf.buffers || []).forEach((buffer) => {
-            if (buffer.uri && !buffer.uri.startsWith('data:')) deps.push(buffer.uri);
-        });
-        (gltf.images || []).forEach((image) => {
-            if (image.uri && !image.uri.startsWith('data:')) deps.push(image.uri);
-        });
-
-        const urls = deps.map((uri) => new URL(uri, base).href);
-        await bestEffortCache(cache, urls);
-    } catch (error) {
-        /* model prefetch is best effort */
-    }
-}
-
-// Proactively download every model so they load instantly when needed.
-async function prefetchModels() {
-    const cache = await caches.open(ASSET_CACHE);
-    await bestEffortCache(cache, MODEL_BINARIES);
-    for (const gltfUrl of MODEL_GLTFS) {
-        await prefetchGltfWithDeps(cache, gltfUrl);
-    }
 }

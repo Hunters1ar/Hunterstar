@@ -3,24 +3,56 @@
 
     const container = document.getElementById('canvas-container');
     const heroSection = document.getElementById('hero');
-    if (!container || typeof THREE === 'undefined') return;
+    if (!container) return;
+
+    // Phones show a pre-rendered image of this scene (see .canvas-container in
+    // styles.css), so they never download or run the 3D engine and model.
+    const LIBRARIES = [
+        'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+        'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js'
+    ];
+    const staticHero = window.matchMedia('(max-width: 820px)');
+
+    function loadLibraries(urls) {
+        return urls.reduce((ready, url) => ready.then(() => new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = url;
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.appendChild(script);
+        })), Promise.resolve());
+    }
+
+    function start() {
+        if (staticHero.matches) {
+            staticHero.addEventListener('change', start, { once: true });
+            return;
+        }
+        loadLibraries(LIBRARIES).then(initScene).catch(() => { /* The hero works without its 3D backdrop. */ });
+    }
+
+    function initScene() {
 
     const MODEL_URL = 'assets/desktop_pc.glb';
     const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Touch devices: no shadow pass or MSAA, and a lower pixel ratio.
+    const isLite = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(35, container.clientWidth / container.clientHeight, 0.1, 100);
     const renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !isLite,
         alpha: true,
         powerPreference: 'high-performance'
     });
 
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLite ? 1.5 : 2));
     renderer.setClearColor(0x000000, 0);
+    // Reading shader logs forces a blocking compile; only useful while debugging.
+    renderer.debug.checkShaderErrors = false;
     renderer.outputEncoding = THREE.sRGBEncoding;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isLite;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
@@ -69,6 +101,8 @@
     };
 
     const animatedMaterials = [];
+    let isHeroVisible = true;
+    let renderFrame = 0;
     let particles = null;
     let particlePositions = null;
     const particleSeeds = [];
@@ -341,7 +375,140 @@
         particleGroup.add(particles);
     }
 
+    // The workstation ships as hundreds of tiny meshes. Baking the opaque ones
+    // into one mesh per material removes most of the draw calls.
+    function mergeStaticMeshes(root) {
+        root.updateMatrixWorld(true);
+        const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+        const groups = new Map();
+
+        root.traverse((child) => {
+            if (!child.isMesh || child.isSkinnedMesh || Array.isArray(child.material) || !child.material) return;
+            const { attributes, morphAttributes } = child.geometry;
+            if (child.material.transparent || !attributes.position || !attributes.normal
+                || Object.keys(morphAttributes).length) return;
+            const names = ['position', 'normal', 'uv', 'uv2', 'color'].filter((name) => attributes[name]);
+            const key = child.material.uuid + names.map((name) => name + attributes[name].itemSize).join();
+            if (!groups.has(key)) groups.set(key, { names, meshes: [] });
+            groups.get(key).meshes.push(child);
+        });
+
+        groups.forEach(({ names, meshes }) => {
+            if (meshes.length < 2) return;
+
+            let vertexCount = 0;
+            let indexCount = 0;
+            meshes.forEach(({ geometry }) => {
+                vertexCount += geometry.attributes.position.count;
+                indexCount += geometry.index ? geometry.index.count : geometry.attributes.position.count;
+            });
+
+            const arrays = {};
+            names.forEach((name) => {
+                arrays[name] = new Float32Array(vertexCount * meshes[0].geometry.attributes[name].itemSize);
+            });
+            const indices = new Uint32Array(indexCount);
+            const matrix = new THREE.Matrix4();
+            const normalMatrix = new THREE.Matrix3();
+            const vector = new THREE.Vector3();
+            const getters = ['getX', 'getY', 'getZ', 'getW'];
+            let vertexOffset = 0;
+            let indexOffset = 0;
+
+            meshes.forEach((mesh) => {
+                const { attributes, index } = mesh.geometry;
+                const count = attributes.position.count;
+                matrix.multiplyMatrices(toRoot, mesh.matrixWorld);
+                normalMatrix.getNormalMatrix(matrix);
+
+                names.forEach((name) => {
+                    const source = attributes[name];
+                    const size = source.itemSize;
+                    const target = arrays[name];
+                    for (let i = 0; i < count; i++) {
+                        const at = (vertexOffset + i) * size;
+                        if (name === 'position' || name === 'normal') {
+                            vector.set(source.getX(i), source.getY(i), source.getZ(i));
+                            if (name === 'position') vector.applyMatrix4(matrix);
+                            else vector.applyMatrix3(normalMatrix).normalize();
+                            vector.toArray(target, at);
+                        } else {
+                            for (let c = 0; c < size; c++) target[at + c] = source[getters[c]](i);
+                        }
+                    }
+                });
+
+                // Mirrored parts need reversed winding once their matrix is baked in.
+                const mirrored = matrix.determinant() < 0;
+                const total = index ? index.count : count;
+                for (let i = 0; i < total; i++) {
+                    const corner = mirrored && i % 3 ? (i % 3 === 1 ? i + 1 : i - 1) : i;
+                    indices[indexOffset + i] = vertexOffset + (index ? index.getX(corner) : corner);
+                }
+                vertexOffset += count;
+                indexOffset += total;
+            });
+
+            const geometry = new THREE.BufferGeometry();
+            names.forEach((name) => {
+                geometry.setAttribute(name, new THREE.BufferAttribute(arrays[name], meshes[0].geometry.attributes[name].itemSize));
+            });
+            geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+            const merged = new THREE.Mesh(geometry, meshes[0].material);
+            merged.name = meshes[0].name;
+            meshes.forEach((mesh) => mesh.parent.remove(mesh));
+            root.add(merged);
+        });
+    }
+
+    // Upload one texture per frame; doing all of them in the first render froze phones.
+    function uploadTextures(root, done) {
+        const textures = new Set();
+        root.traverse((child) => {
+            if (!child.isMesh || !child.material) return;
+            [].concat(child.material).forEach((material) => {
+                Object.values(material).forEach((value) => {
+                    if (value && value.isTexture && value.image) textures.add(value);
+                });
+            });
+        });
+        const queue = Array.from(textures);
+        (function next() {
+            const texture = queue.shift();
+            if (!texture) { done(); return; }
+            renderer.initTexture(texture);
+            requestAnimationFrame(next);
+        })();
+    }
+
+    // Compile shaders across frames, before the model is shown.
+    function warmShaders(root, done) {
+        const warmScene = new THREE.Scene();
+        scene.children.forEach((child) => {
+            if (child.isLight) warmScene.add(child.clone());
+        });
+        const byMaterial = new Map();
+        root.traverse((child) => {
+            if (child.isMesh && !byMaterial.has(child.material)) byMaterial.set(child.material, child);
+        });
+        const queue = Array.from(byMaterial.values());
+        (function next() {
+            const deadline = performance.now() + 6;
+            while (queue.length && performance.now() < deadline) {
+                const source = queue.shift();
+                const probe = new THREE.Mesh(source.geometry, source.material);
+                probe.receiveShadow = source.receiveShadow;
+                warmScene.add(probe);
+                renderer.compile(warmScene, camera);
+                warmScene.remove(probe);
+            }
+            if (queue.length) requestAnimationFrame(next);
+            else done();
+        })();
+    }
+
     function prepareLoadedModel(root) {
+        mergeStaticMeshes(root);
         root.updateMatrixWorld(true);
 
         const box = new THREE.Box3().setFromObject(root);
@@ -350,7 +517,7 @@
         const maxAxis = Math.max(size.x, size.y, size.z, 1);
 
         root.position.sub(center);
-        state.baseScale = 4.65 / maxAxis;
+        const modelScale = 4.65 / maxAxis;
 
         root.traverse((child) => {
             if (!child.isMesh || !child.material) return;
@@ -365,7 +532,7 @@
 
                 if (material.map) {
                     material.map.encoding = THREE.sRGBEncoding;
-                    material.map.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+                    material.map.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), isLite ? 2 : 8);
                 }
 
                 if (material.emissive) {
@@ -378,13 +545,16 @@
             });
         });
 
-        workstationGroup.remove(fallbackGroup);
-        workstationGroup.add(root);
-        state.model = root;
-        state.activeRig = root;
-        state.loaded = true;
-        updateSceneColors();
-        updateResponsiveLayout();
+        uploadTextures(root, () => warmShaders(root, () => {
+            workstationGroup.remove(fallbackGroup);
+            workstationGroup.add(root);
+            state.baseScale = modelScale;
+            state.model = root;
+            state.activeRig = root;
+            state.loaded = true;
+            updateSceneColors();
+            updateResponsiveLayout();
+        }));
     }
 
     function loadWorkstationModel() {
@@ -429,6 +599,7 @@
                 material.emissive.setHex(palette.hot);
             }
         });
+        requestRender();
     }
 
     function updateScrollProgress() {
@@ -443,6 +614,7 @@
         } else {
             state.heroScrollProgress = state.pageScrollProgress;
         }
+        requestRender();
     }
 
     function updateResponsiveLayout() {
@@ -462,20 +634,35 @@
 
         particleGroup.position.copy(layout.wirePosition);
         particleGroup.scale.setScalar(layout.wireScale);
+        requestRender();
     }
 
-    let isHeroVisible = true;
     if ('IntersectionObserver' in window && heroSection) {
         const heroObserver = new IntersectionObserver((entries) => {
             entries.forEach((entry) => {
                 isHeroVisible = entry.isIntersecting;
+                requestRender();
             });
         }, { threshold: 0.05 });
         heroObserver.observe(heroSection);
     }
 
+    // The scene only changes with input, scroll, theme or size, so frames are
+    // drawn on demand instead of redrawing an identical image forever.
+    function requestRender() {
+        if (!renderFrame && isHeroVisible) renderFrame = requestAnimationFrame(animate);
+    }
+
+    function isSettling() {
+        return Math.abs(state.targetPointerX - state.pointerX) > 0.001
+            || Math.abs(state.targetPointerY - state.pointerY) > 0.001
+            || Math.abs(state.targetDragYaw - state.dragYaw) > 0.001
+            || Math.abs(state.targetDragPitch - state.dragPitch) > 0.001
+            || state.interactionPulse > 0.001;
+    }
+
     function animate() {
-        requestAnimationFrame(animate);
+        renderFrame = 0;
         if (!isHeroVisible) return;
 
         const layout = getLayout();
@@ -536,6 +723,7 @@
         container.style.transform = `translate3d(0, ${(-state.heroScrollProgress * 0.65).toFixed(2)}%, 0)`;
 
         renderer.render(scene, camera);
+        if (isSettling()) requestRender();
     }
 
     const themeObserver = new MutationObserver((mutations) => {
@@ -551,6 +739,7 @@
         state.targetPointerX = (event.clientX / window.innerWidth) * 2 - 1;
         state.targetPointerY = -(event.clientY / window.innerHeight) * 2 + 1;
         state.hasPointer = true;
+        requestRender();
     }
 
     function isInteractiveTarget(target) {
@@ -583,11 +772,19 @@
         state.targetPointerX = 0;
         state.targetPointerY = 0;
         state.hasPointer = false;
+        requestRender();
     }, { passive: true });
-    window.addEventListener('pointerup', () => {
+    // Scrolling by touch ends in pointercancel, never pointerup.
+    ['pointerup', 'pointercancel'].forEach((type) => window.addEventListener(type, () => {
         state.isDragging = false;
-    }, { passive: true });
+    }, { passive: true }));
+    let lastWidth = container.clientWidth;
+    let lastHeight = container.clientHeight;
     window.addEventListener('resize', () => {
+        // Mobile browsers fire resize whenever the address bar slides.
+        if (container.clientWidth === lastWidth && container.clientHeight === lastHeight) return;
+        lastWidth = container.clientWidth;
+        lastHeight = container.clientHeight;
         renderer.setSize(container.clientWidth, container.clientHeight);
         updateResponsiveLayout();
     });
@@ -600,11 +797,13 @@
 
     renderer.domElement.addEventListener('pointerenter', () => {
         state.interactionPulse = Math.max(state.interactionPulse, 0.42);
+        requestRender();
     }, { passive: true });
 
     renderer.domElement.addEventListener('dblclick', () => {
         state.targetDragYaw += Math.PI * 0.5;
         state.interactionPulse = 1;
+        requestRender();
     });
 
     themeObserver.observe(document.documentElement, { attributes: true });
@@ -616,5 +815,8 @@
     updateResponsiveLayout();
     updateScrollProgress();
     loadWorkstationModel();
-    animate();
+    requestRender();
+    }
+
+    start();
 })();

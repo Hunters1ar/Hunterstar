@@ -57,6 +57,7 @@
     let isAnimating = false;
     let autoTimer = null;
     let isPaused = false;
+    let isOnScreen = true;
     let positionsA = [];
     let positionsB = [];
     let widthA = 0;
@@ -586,7 +587,7 @@
         if (autoTimer) clearTimeout(autoTimer);
         const delay = currentState === 'A' ? HOLD_TIME_A : HOLD_TIME_B;
         autoTimer = setTimeout(() => {
-            if (!isPaused && !isAnimating && !document.hidden) {
+            if (!isPaused && isOnScreen && !isAnimating && !document.hidden) {
                 toggleIdentity(false);
             }
             scheduleNext();
@@ -762,7 +763,17 @@
         });
 
         // Event listeners with animation protection on resize
+        if ('IntersectionObserver' in window) {
+            new IntersectionObserver((entries) => {
+                isOnScreen = entries[entries.length - 1].isIntersecting;
+            }).observe(container);
+        }
+
+        let lastWidth = window.innerWidth;
         window.addEventListener('resize', () => {
+            // Height-only resizes are the mobile address bar; the letters have not moved.
+            if (window.innerWidth === lastWidth) return;
+            lastWidth = window.innerWidth;
             if (isAnimating) {
                 clearAllStepTimeouts();
                 isAnimating = false;
